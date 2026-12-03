@@ -1,0 +1,5 @@
+enc.key
+*.enc
+AGENTS.md
+crypt.debug.log
+.crypt-*
