@@ -1,5 +1,6 @@
 enc.key
 *.enc
 AGENTS.md
+push.sh
 crypt.debug.log
 .crypt-*

@@ -9,7 +9,26 @@ CRYPT="$DIR/crypt.sh"
 DECRYPT="$DIR/decrypt.sh"
 KEY="$DIR/enc.key"
 
+# Desktop Exec arguments use desktop-entry escaping as well as quoting.
+desktop_arg() {
+  local value="$1"
+  if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
+    echo "Project paths containing newlines are not supported." >&2
+    return 1
+  fi
+  value=${value//\\/\\\\\\\\}
+  value=${value//\"/\\\\\\\"}
+  value=${value//\$/\\\\\$}
+  value=${value//\`/\\\\\`}
+  value=${value//%/%%}
+  printf '"%s"' "$value"
+}
+
 write_actions() {
+  local crypt_arg decrypt_arg key_arg
+  crypt_arg=$(desktop_arg "$CRYPT")
+  decrypt_arg=$(desktop_arg "$DECRYPT")
+  key_arg=$(desktop_arg "$KEY")
   mkdir -p "$ACTION_DIR"
   cat > "$ENCRYPT_DESKTOP" <<EOF
 [Desktop Entry]
@@ -20,7 +39,7 @@ Profiles=encrypt;
 
 [X-Action-Profile encrypt]
 Name=Encrypt
-Exec=$CRYPT %f $KEY
+Exec=$crypt_arg %f $key_arg
 MimeTypes=all/allfiles;
 Basenames=!*.enc;
 SelectionCount==1
@@ -35,7 +54,7 @@ Profiles=decrypt;
 
 [X-Action-Profile decrypt]
 Name=Decrypt
-Exec=$DECRYPT %f $KEY
+Exec=$decrypt_arg %f $key_arg
 MimeTypes=all/allfiles;
 Basenames=*.enc;
 SelectionCount==1
@@ -49,6 +68,7 @@ install_menu() {
   echo "  $ENCRYPT_DESKTOP"
   echo "  $DECRYPT_DESKTOP"
   echo "Right-click a file for Encrypt, or a .enc file for Decrypt."
+  echo "Restart PCManFM-Qt if the actions do not appear."
   echo "Uses key file: $KEY"
 }
 
