@@ -10,25 +10,25 @@ function Fail([string]$Message) {
     exit 1
 }
 
-if ($args.Count -ne 2) {
-    [Console]::Error.WriteLine('Usage: decrypt.ps1 FILE KEYFILE')
+if ($args.Count -lt 1 -or $args.Count -gt 2) {
+    [Console]::Error.WriteLine('Usage: decrypt.ps1 FILE [KEYFILE]')
     exit 2
 }
 
 $File = [string]$args[0]
-$KeyFile = [string]$args[1]
 
 if (-not (Test-Path -LiteralPath $File)) {
     Fail "file not found: $File"
 }
 
 $CryptPy = Join-Path $Dir 'crypt.py'
+$PyArgs = @($CryptPy, 'decrypt') + @($args | ForEach-Object { [string]$_ })
 $saved = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
 if (Get-Command py -ErrorAction SilentlyContinue) {
-    $output = & py -3 $CryptPy decrypt $File $KeyFile 2>&1
+    $output = & py -3 @PyArgs 2>&1
 } elseif (Get-Command python -ErrorAction SilentlyContinue) {
-    $output = & python $CryptPy decrypt $File $KeyFile 2>&1
+    $output = & python @PyArgs 2>&1
 } else {
     $ErrorActionPreference = $saved
     Fail 'Python 3 not found'

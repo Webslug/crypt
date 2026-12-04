@@ -7,7 +7,6 @@ ENCRYPT_DESKTOP="$ACTION_DIR/crypt-encrypt.desktop"
 DECRYPT_DESKTOP="$ACTION_DIR/crypt-decrypt.desktop"
 CRYPT="$DIR/crypt.sh"
 DECRYPT="$DIR/decrypt.sh"
-KEY="$DIR/enc.key"
 
 # Desktop Exec arguments use desktop-entry escaping as well as quoting.
 desktop_arg() {
@@ -25,10 +24,9 @@ desktop_arg() {
 }
 
 write_actions() {
-  local crypt_arg decrypt_arg key_arg
+  local crypt_arg decrypt_arg
   crypt_arg=$(desktop_arg "$CRYPT")
   decrypt_arg=$(desktop_arg "$DECRYPT")
-  key_arg=$(desktop_arg "$KEY")
   mkdir -p "$ACTION_DIR"
   cat > "$ENCRYPT_DESKTOP" <<EOF
 [Desktop Entry]
@@ -39,7 +37,7 @@ Profiles=encrypt;
 
 [X-Action-Profile encrypt]
 Name=Encrypt
-Exec=$crypt_arg %f $key_arg
+Exec=$crypt_arg %f
 MimeTypes=all/allfiles;
 Basenames=!*.enc;
 SelectionCount==1
@@ -54,7 +52,7 @@ Profiles=decrypt;
 
 [X-Action-Profile decrypt]
 Name=Decrypt
-Exec=$decrypt_arg %f $key_arg
+Exec=$decrypt_arg %f
 MimeTypes=all/allfiles;
 Basenames=*.enc;
 SelectionCount==1
@@ -69,7 +67,7 @@ install_menu() {
   echo "  $DECRYPT_DESKTOP"
   echo "Right-click a file for Encrypt, or a .enc file for Decrypt."
   echo "Restart PCManFM-Qt if the actions do not appear."
-  echo "Uses key file: $KEY"
+  echo "Uses the key file set in $DIR/crypt.cfg"
 }
 
 uninstall_menu() {

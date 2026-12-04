@@ -4,7 +4,7 @@ set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 
 usage() {
-  echo "Usage: crypt.sh FILE KEYFILE" >&2
+  echo "Usage: crypt.sh FILE [KEYFILE]" >&2
   exit 2
 }
 
@@ -16,8 +16,10 @@ fail() {
   exit 1
 }
 
-[[ $# -eq 2 ]] || usage
+[[ $# -eq 1 || $# -eq 2 ]] || usage
 [[ -e "$1" ]] || fail "file not found: $1"
 
-err="$(python3 "$DIR/crypt.py" encrypt "$1" "$2" 2>&1)" || fail "$err"
-[[ -n "$err" ]] && echo "$err"
+err="$(python3 "$DIR/crypt.py" encrypt "$@" 2>&1)" || fail "$err"
+if [[ -n "$err" ]]; then
+  echo "$err"
+fi

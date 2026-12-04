@@ -6,11 +6,18 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+import stat
 import sys
 import tempfile
 import time
 
-from Cryptodome.Cipher import AES
+try:
+    from Cryptodome.Cipher import AES
+except ImportError:
+    try:
+        from Crypto.Cipher import AES
+    except ImportError:
+        sys.exit("pycryptodomex is not installed (pip install -r requirements.txt)")
 
 DEBUG_MODE = False
 
@@ -37,6 +44,10 @@ FILE_MAGIC = b"CRYPT01\n"
 NONCE_LEN = 12
 TAG_LEN = 16
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+CFG_PATH = os.path.join(HERE, "crypt.cfg")
+CFG_DEFAULTS = {"key_file": "enc.key", "delete_after_encryption": "1"}
+
 
 def _bitrev7(x: int) -> int:
     r = 0
@@ -53,7 +64,7 @@ GAMMAS = [pow(ZETA, 2 * _bitrev7(i) + 1, Q) for i in range(128)]
 def _log(msg: str) -> None:
     if not DEBUG_MODE:
         return
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "crypt.debug.log")
+    path = os.path.join(HERE, "crypt.debug.log")
     with open(path, "a", encoding="utf-8") as fh:
         fh.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
 
@@ -351,11 +362,21 @@ def mlkem_decaps(dk: bytes, c: bytes) -> bytes:
     return J(z + c)
 
 
-def atomic_write(path: str, data: bytes, mode: int) -> None:
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while len(view):
+        written = os.write(fd, view)
+        view = view[written:]
+
+
+def atomic_write(path: str, parts: list[bytes], mode: int) -> None:
     directory = os.path.dirname(os.path.abspath(path)) or "."
+    if not os.path.isdir(directory):
+        _die("folder not found: " + directory)
     fd, tmp = tempfile.mkstemp(prefix=".crypt-", dir=directory)
     try:
-        os.write(fd, data)
+        for part in parts:
+            _write_all(fd, part)
         os.fsync(fd)
         os.close(fd)
         fd = None
@@ -369,6 +390,39 @@ def atomic_write(path: str, data: bytes, mode: int) -> None:
         except OSError:
             pass
         raise
+
+
+def load_config() -> dict[str, str]:
+    cfg = dict(CFG_DEFAULTS)
+    if os.path.isfile(CFG_PATH):
+        with open(CFG_PATH, encoding="utf-8") as fh:
+            for num, line in enumerate(fh, 1):
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                name, sep, value = line.partition("=")
+                name = name.strip()
+                if not sep or name not in cfg:
+                    _die("crypt.cfg line %d: unknown setting: %s" % (num, line))
+                cfg[name] = value.strip()
+    if cfg["delete_after_encryption"] not in ("0", "1"):
+        _die("crypt.cfg: delete_after_encryption must be 0 or 1")
+    if not cfg["key_file"]:
+        _die("crypt.cfg: key_file is empty")
+    return cfg
+
+
+def resolve_key_path(arg: str | None, cfg: dict[str, str]) -> str:
+    if arg:
+        return os.path.expanduser(arg)
+    path = os.path.expanduser(cfg["key_file"])
+    if not os.path.isabs(path):
+        path = os.path.join(HERE, path)
+    return path
+
+
+def file_mode(path: str) -> int:
+    return stat.S_IMODE(os.stat(path).st_mode)
 
 
 def pack_key(dk: bytes) -> bytes:
@@ -389,30 +443,40 @@ def unpack_key(data: bytes) -> bytes:
     return dk
 
 
-def load_or_create_key(path: str, create: bool) -> bytes:
+def load_key(path: str) -> bytes:
+    if not os.path.exists(path):
+        _die("key file not found: " + path + " (run genkey, or check crypt.cfg)")
+    if not os.path.isfile(path):
+        _die("key path is not a file: " + path)
+    with open(path, "rb") as fh:
+        return unpack_key(fh.read())
+
+
+def generate_key(path: str) -> None:
     if os.path.exists(path):
         if not os.path.isfile(path):
-            _die("key path is not a file")
-        with open(path, "rb") as fh:
-            return unpack_key(fh.read())
-    if not create:
-        _die("key file not found: " + path)
+            _die("key path is not a file: " + path)
+        if not sys.stdin.isatty():
+            _die("already exists: " + path)
+        print("WARNING: " + path + " already exists.")
+        print("Files encrypted with it can never be decrypted once it is replaced.")
+        answer = input("Overwrite? [y/N] ").strip().lower()
+        if answer not in ("y", "yes"):
+            _die("aborted")
     _log("generating key " + path)
-    dk = mlkem_keygen()
-    atomic_write(path, pack_key(dk), 0o600)
+    atomic_write(path, [pack_key(mlkem_keygen())], 0o600)
     print("created key file " + path)
-    return dk
 
 
-def encrypt_file(src: str, key_path: str) -> None:
+def encrypt_file(src: str, key_path: str, delete_src: bool) -> None:
     if not os.path.isfile(src):
         _die("file not found: " + src)
-    if src.endswith(".enc"):
+    if src.lower().endswith(".enc"):
         _die("refusing to encrypt a .enc file")
     dest = src + ".enc"
     if os.path.exists(dest):
         _die("already exists: " + dest)
-    dk = load_or_create_key(key_path, create=True)
+    dk = load_key(key_path)
     _, ek, _, _ = _split_dk(dk)
     shared, kem_ct = mlkem_encaps(ek)
     with open(src, "rb") as fh:
@@ -420,24 +484,25 @@ def encrypt_file(src: str, key_path: str) -> None:
     nonce = os.urandom(NONCE_LEN)
     cipher = AES.new(shared, AES.MODE_GCM, nonce=nonce)
     ciphertext, tag = cipher.encrypt_and_digest(plaintext)
-    blob = FILE_MAGIC + kem_ct + nonce + tag + ciphertext
-    atomic_write(dest, blob, 0o644)
-    os.unlink(src)
-    _log("encrypted " + src + " -> " + dest)
+    atomic_write(dest, [FILE_MAGIC, kem_ct, nonce, tag, ciphertext], file_mode(src))
+    del plaintext, ciphertext
+    if delete_src:
+        os.unlink(src)
+    _log("encrypted " + src + " -> " + dest + (" (original deleted)" if delete_src else " (original kept)"))
     print("encrypted " + dest)
 
 
 def decrypt_file(src: str, key_path: str) -> None:
     if not os.path.isfile(src):
         _die("file not found: " + src)
-    if not src.endswith(".enc"):
+    if not src.lower().endswith(".enc"):
         _die("not a .enc file")
     dest = src[:-4]
     if dest == "" or dest.endswith("/"):
         _die("bad output name")
     if os.path.exists(dest):
         _die("already exists: " + dest)
-    dk = load_or_create_key(key_path, create=False)
+    dk = load_key(key_path)
     with open(src, "rb") as fh:
         blob = fh.read()
     hdr = 8 + CT_LEN + NONCE_LEN + TAG_LEN
@@ -446,14 +511,15 @@ def decrypt_file(src: str, key_path: str) -> None:
     kem_ct = blob[8 : 8 + CT_LEN]
     nonce = blob[8 + CT_LEN : 8 + CT_LEN + NONCE_LEN]
     tag = blob[8 + CT_LEN + NONCE_LEN : hdr]
-    ciphertext = blob[hdr:]
+    ciphertext = memoryview(blob)[hdr:]
     shared = mlkem_decaps(dk, kem_ct)
     cipher = AES.new(shared, AES.MODE_GCM, nonce=nonce)
     try:
         plaintext = cipher.decrypt_and_verify(ciphertext, tag)
     except ValueError:
         _die("decryption failed (wrong key or damaged file)")
-    atomic_write(dest, plaintext, 0o644)
+    atomic_write(dest, [plaintext], file_mode(src))
+    del ciphertext, blob, plaintext
     os.unlink(src)
     _log("decrypted " + src + " -> " + dest)
     print("decrypted " + dest)
@@ -474,7 +540,7 @@ def self_test() -> None:
 
 
 def usage() -> None:
-    _die("usage: crypt.py encrypt|decrypt|genkey|test FILE [KEYFILE]", 2)
+    _die("usage: crypt.py encrypt|decrypt FILE [KEYFILE] | genkey [KEYFILE] | test", 2)
 
 
 def main() -> None:
@@ -485,20 +551,19 @@ def main() -> None:
         self_test()
         return
     if cmd == "genkey":
-        if len(sys.argv) != 3:
+        if len(sys.argv) > 3:
             usage()
-        path = sys.argv[2]
-        if os.path.exists(path):
-            _die("already exists: " + path)
-        atomic_write(path, pack_key(mlkem_keygen()), 0o600)
-        print("created key file " + path)
+        cfg = load_config()
+        generate_key(resolve_key_path(sys.argv[2] if len(sys.argv) == 3 else None, cfg))
         return
     if cmd in ("encrypt", "decrypt"):
-        if len(sys.argv) != 4:
+        if len(sys.argv) not in (3, 4):
             usage()
-        src, key_path = sys.argv[2], sys.argv[3]
+        cfg = load_config()
+        src = sys.argv[2]
+        key_path = resolve_key_path(sys.argv[3] if len(sys.argv) == 4 else None, cfg)
         if cmd == "encrypt":
-            encrypt_file(src, key_path)
+            encrypt_file(src, key_path, cfg["delete_after_encryption"] == "1")
         else:
             decrypt_file(src, key_path)
         return
