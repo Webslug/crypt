@@ -7,6 +7,16 @@
 A lightweight file encrypter and decrypter. It uses ML-KEM-768 (key establishment) and AES-256-GCM.
 Runs offline on low-end hardware.
 
+## Download
+
+    # DOWNLOAD THE PROJECT
+
+    git clone https://github.com/Webslug/crypt.git
+
+    # ENTER THE FOLDER
+
+    cd crypt
+
 ## Your key, your responsibility
 
 **ANYONE WHO HAS `enc.key` CAN DECRYPT YOUR FILES. MOVE IT OUT OF THIS FOLDER AND KEEP IT SOMEWHERE SAFE, SUCH AS A USB STICK, THEN SET ITS PATH IN `crypt.cfg`.**
